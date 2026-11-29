@@ -1,8 +1,14 @@
-// Renderer entry. Phase 1: acquire the shared audio graph (core patch), check plugin
-// conflicts, track the mode and guarantee the "mainGain = 1 when idle" invariant.
-// Transitions are added in later phases (TransitionController).
+// Renderer entry: acquire the shared audio graph (core patch), check plugin conflicts,
+// build the transition pipeline and guarantee the "mainGain = 1 when idle" invariant.
+import { ClockSync } from './clock-sync';
+import { QueueWatcher } from './queue-watcher';
 import { runSelfTest } from './self-test';
+import { Tap } from './tap';
+import { TrackStore } from './track-store';
+import { TransitionController } from './transition-controller';
+import { PcmVoice } from './voice';
 
+import { decimationFactor } from '../analysis/preprocess';
 import { IPC, type BeatmatchConfig, type BeatmatchMode } from '../types';
 
 import type { RendererContext } from '@/types/contexts';
@@ -23,6 +29,11 @@ type State = {
   ctx: RendererContext<BeatmatchConfig> | null;
   graph: AudioGraph | null;
   mode: BeatmatchMode;
+  config: BeatmatchConfig | null;
+  tap: Tap | null;
+  clock: ClockSync | null;
+  controller: TransitionController | null;
+  voices: PcmVoice[];
   /** true when beatmatch must not touch audio (conflict or init failure) */
   passive: boolean;
   passiveReason: string | null;
@@ -36,6 +47,11 @@ const state: State = {
   ctx: null,
   graph: null,
   mode: 'bgm',
+  config: null,
+  tap: null,
+  clock: null,
+  controller: null,
+  voices: [],
   passive: false,
   passiveReason: null,
   onAudioCanPlay: null,
@@ -50,6 +66,50 @@ export const resetMainGain = (graph: AudioGraph | null) => {
   const g = graph.mainGain.gain;
   g.cancelScheduledValues(0);
   g.setValueAtTime(1, graph.audioContext.currentTime);
+};
+
+const startPipeline = async (
+  graph: AudioGraph,
+  api: MusicPlayer,
+  ctx: RendererContext<BeatmatchConfig>,
+  fast: boolean,
+) => {
+  const video = document.querySelector('video');
+  if (!video) throw new Error('no video element');
+  const ac = graph.audioContext;
+  const tap = new Tap(ac, graph.mediaSource, decimationFactor(ac.sampleRate));
+  await tap.start();
+  const clock = new ClockSync(ac, video, tap, () => api.getCurrentTime());
+  clock.start();
+  const getConfig = () => state.config!;
+  const tracks = new TrackStore(
+    ac,
+    ctx.ipc.invoke,
+    () => {
+      const c = getConfig();
+      const fade = Math.max(c.crossfadeSec, c.normalFadeSec);
+      return { introSec: fade + c.handoffBudgetSec + 8, outroSec: fade + 12 };
+    },
+    log,
+  );
+  const tail = new PcmVoice(ac, graph.mixBus);
+  const intro = new PcmVoice(ac, graph.mixBus);
+  const controller = new TransitionController({
+    graph,
+    api,
+    video,
+    clock,
+    queue: new QueueWatcher(),
+    tracks,
+    tail,
+    intro,
+    getConfig,
+    log,
+    fast,
+  });
+  Object.assign(state, { tap, clock, controller, voices: [tail, intro] });
+  controller.start();
+  log({ kind: 'pipeline-init', ok: true, decimation: tap.decimation, fast });
 };
 
 const findConflicts = async () => {
@@ -69,6 +129,10 @@ export const renderer = {
     state.ctx = ctx;
     const config = await ctx.getConfig();
     state.mode = config.mode;
+    state.config = config;
+    const flags = ((await ctx.ipc.invoke(IPC.debugFlags)) ?? {}) as {
+      fast?: boolean;
+    };
 
     const conflicts = await findConflicts();
     if (conflicts.includes('crossfade')) {
@@ -97,6 +161,15 @@ export const renderer = {
         passiveReason: state.passiveReason,
         conflicts,
       });
+      if (!state.passive) {
+        startPipeline(state.graph, api, ctx, !!flags.fast).catch(
+          (error: unknown) => {
+            state.passive = true;
+            state.passiveReason = 'init-failed';
+            log({ kind: 'pipeline-init', ok: false, error: String(error) });
+          },
+        );
+      }
       if (config.debugLog) {
         const graph = state.graph;
         runSelfTest(graph, api, ctx.ipc.invoke, log).catch((error: unknown) =>
@@ -108,6 +181,7 @@ export const renderer = {
   },
 
   onConfigChange(config: BeatmatchConfig) {
+    state.config = config;
     if (config.mode !== state.mode) {
       state.mode = config.mode;
       log({ kind: 'mode', mode: config.mode });
@@ -121,6 +195,14 @@ export const renderer = {
         state.onAudioCanPlay,
       );
     }
+    state.controller?.stop();
+    state.clock?.stop();
+    state.tap?.stop();
+    for (const v of state.voices) v.dispose();
+    state.controller = null;
+    state.clock = null;
+    state.tap = null;
+    state.voices = [];
     resetMainGain(state.graph);
     state.graph = null;
     state.onAudioCanPlay = null;

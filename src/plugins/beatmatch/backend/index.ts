@@ -136,6 +136,10 @@ export const backend = {
       return true;
     });
     ipc.on(IPC.log, (entry: Record<string, unknown>) => writeLog(entry));
+    // debug: BEATMATCH_FAST=1 jumps near the end of every track to exercise transitions
+    ipc.handle(IPC.debugFlags, () => ({
+      fast: process.env.BEATMATCH_FAST === '1',
+    }));
 
     const toggleMode = async () => {
       const current = await getConfig();
@@ -161,7 +165,8 @@ export const backend = {
           )
           .catch(() => {});
       };
-      if (window.webContents.isLoading()) window.webContents.once('did-finish-load', open);
+      if (window.webContents.isLoading())
+        window.webContents.once('did-finish-load', open);
       else open();
     }
   },
@@ -176,6 +181,7 @@ export const backend = {
     ipc.removeHandler(IPC.fetchAudio);
     ipc.removeHandler(IPC.cacheGet);
     ipc.removeHandler(IPC.cachePut);
+    ipc.removeHandler(IPC.debugFlags);
     cache = null;
   },
 };

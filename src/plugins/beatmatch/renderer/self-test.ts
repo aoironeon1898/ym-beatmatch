@@ -48,10 +48,12 @@ export const runSelfTest = async (
   const mixBusRms = Math.sqrt(sum / n);
 
   const videoId = api.getVideoData()?.video_id;
-  const result = videoId ? ((await invoke(IPC.fetchAudio, videoId)) as FetchResult) : null;
+  const result = videoId
+    ? ((await invoke(IPC.fetchAudio, videoId)) as FetchResult)
+    : null;
   const durationDiffSec =
     result?.ok && result.durationSec != null
-      ? Math.abs(result.durationSec - video.duration)
+      ? Math.abs(result.durationSec - api.getDuration())
       : null;
 
   log({
@@ -63,7 +65,9 @@ export const runSelfTest = async (
     fetchReason: result && !result.ok ? result.reason : null,
     fetchMs: result ? Math.round(result.elapsedMs) : null,
     itag: result?.ok ? result.itag : null,
-    durationDiffSec: durationDiffSec != null ? +durationDiffSec.toFixed(2) : null,
-    versionMismatch: durationDiffSec != null ? durationDiffSec > VERSION_MISMATCH_SEC : null,
+    durationDiffSec:
+      durationDiffSec != null ? +durationDiffSec.toFixed(2) : null,
+    versionMismatch:
+      durationDiffSec != null ? durationDiffSec > VERSION_MISMATCH_SEC : null,
   });
 };

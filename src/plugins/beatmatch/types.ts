@@ -21,8 +21,6 @@ export interface BeatmatchConfig {
   tailReleaseBeats: number;
   /** How long the B intro PCM may keep playing after the overlap [s] */
   handoffBudgetSec: number;
-  /** Max |playbackRate − 1| used to pull YTM's B onto the PCM */
-  maxNudge: number;
   /** Crossfade length when beatmatching is not possible in bgm mode [s] */
   crossfadeSec: number;
   /** Crossfade length in normal mode [s] (0 = no transition) */
@@ -120,4 +118,5 @@ export const IPC = {
   cacheGet: 'beatmatch:cache-get',
   cachePut: 'beatmatch:cache-put',
   log: 'beatmatch:log',
+  debugFlags: 'beatmatch:debug-flags',
 } as const;
