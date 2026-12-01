@@ -93,3 +93,43 @@ export const isGoodLock = (
   r: LockResult | null,
   minPeak = 0.6,
 ): r is LockResult => !!r && !r.atEdge && r.peak >= minPeak;
+
+/** Block-average decimation by `k` (for coarse wide searches). */
+export const decimateBy = (x: Float32Array, k: number) => {
+  const n = Math.floor(x.length / k);
+  const out = new Float32Array(n);
+  for (let j = 0; j < n; j++) {
+    let sum = 0;
+    const base = j * k;
+    for (let i = 0; i < k; i++) sum += x[base + i];
+    out[j] = sum / k;
+  }
+  return out;
+};
+
+/**
+ * Wide search (±`searchSec`) when the predicted position is unreliable: correlate
+ * `k`× decimated copies first, then refine at full rate around the coarse hit.
+ */
+export const wideLock = (
+  ref: Reference,
+  live: Float32Array,
+  predicted: number,
+  searchSec: number,
+  k = 8,
+): LockResult | null => {
+  const coarseRef: Reference = {
+    data: decimateBy(ref.data, k),
+    rate: ref.rate / k,
+    start: ref.start,
+  };
+  const coarse = lockToReference(
+    coarseRef,
+    decimateBy(live, k),
+    predicted,
+    searchSec,
+  );
+  if (!coarse || coarse.atEdge || coarse.peak < 0.5) return null;
+  const refinedSearch = (2 * k) / ref.rate;
+  return lockToReference(ref, live, coarse.mediaTime, refinedSearch);
+};

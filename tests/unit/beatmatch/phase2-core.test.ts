@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { isGoodLock, lockToReference } from '@/plugins/beatmatch/analysis/correlate';
+import { isGoodLock, lockToReference, wideLock } from '@/plugins/beatmatch/analysis/correlate';
 import {
   contentBounds,
   decimationFactor,
@@ -165,6 +165,8 @@ describe('handoffCommand', () => {
 
   it('seeks YTM for large errors', () => {
     expect(handoffCommand({ ...base, delta: 0.8 })).toEqual({ action: 'seek', by: 0.8 });
+    // ~0.1 s residuals are left to the PCM glide (seeks are not that precise)
+    expect(handoffCommand({ ...base, delta: 0.1 }).action).toBe('glide');
   });
 
   it('glides the PCM for small errors instead of seeking', () => {
@@ -178,7 +180,7 @@ describe('handoffCommand', () => {
   });
 
   it('glides for large errors once the seek budget is spent', () => {
-    expect(handoffCommand({ ...base, delta: 0.05, seeksDone: HANDOFF.maxSeeks }).action).toBe('glide');
+    expect(handoffCommand({ ...base, delta: 0.5, seeksDone: HANDOFF.maxSeeks }).action).toBe('glide');
   });
 
   it('shortens the glide to fit before the deadline', () => {
@@ -241,5 +243,32 @@ describe('phases', () => {
 
   it('recovering only leads to idle', () => {
     expect(ALL_PHASES.filter((p) => canMove('recovering', p))).toEqual(['idle']);
+  });
+});
+
+describe('wideLock', () => {
+  const rate = 12000;
+  let s = 3;
+  const data = new Float32Array(rate * 20).map(() => {
+    s = ((s * 1664525) + 1013904223) >>> 0;
+    return ((s / 2 ** 32) - 0.5) * 0.5;
+  });
+  const ref = { data, rate, start: 0 };
+
+  it('finds the position when the prediction is off by seconds', () => {
+    const i0 = Math.round(7.3 * rate);
+    const live = data.slice(i0, i0 + 9000);
+    // prediction 1.8 s off (e.g. stuck player clock); the narrow search cannot reach it
+    expect(isGoodLock(lockToReference(ref, live, 7.3 - 1.8, 0.15))).toBe(false);
+    const r = wideLock(ref, live, 7.3 - 1.8, 3)!;
+    expect(isGoodLock(r)).toBe(true);
+    expect(Math.abs(r.mediaTime - (i0 / rate))).toBeLessThan(0.00005);
+  });
+
+  it('works when the prediction is before the reference start', () => {
+    const live = data.slice(2400, 2400 + 9000); // true position 0.2 s
+    const r = wideLock(ref, live, -0.44, 3)!;
+    expect(isGoodLock(r)).toBe(true);
+    expect(Math.abs(r.mediaTime - 0.2)).toBeLessThan(0.00005);
   });
 });

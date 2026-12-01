@@ -587,7 +587,17 @@ export class TransitionController {
     const lock = this.d.clock.lock(t.b.intro.ref);
     if (!lock) {
       t.bLockFails++;
-      if (t.bLockFails >= 8) this.blindSwitch(t, 'b-lock-failed');
+      if (this.d.getConfig().debugLog) {
+        this.d.log({
+          kind: 'b-lock-miss',
+          fails: t.bLockFails,
+          ...this.d.clock.lastFailure,
+        });
+      }
+      // give up only when the intro PCM is about to run out (not after N misses: the
+      // first misses after B starts are expected while the clock warms up)
+      if (this.now() >= t.introDeadline - 3)
+        this.blindSwitch(t, 'b-lock-failed');
       return;
     }
     t.bLockFails = 0;
@@ -617,6 +627,7 @@ export class TransitionController {
         glideSec: cmd.action === 'glide' ? +cmd.duration.toFixed(2) : undefined,
         seeks: t.seeks,
         peak: +lock.peak.toFixed(3),
+        wide: this.d.clock.lastWide,
         buffered: this.bufferedAhead(),
       });
     }

@@ -6,8 +6,9 @@ import {
   decimationFactor,
   toMonoDecimated,
 } from '../analysis/preprocess';
-import { IPC, type FetchResult } from '../types';
+import { IPC, type FetchResult, type TrackAnalysis } from '../types';
 
+import type { AnalyzeInput } from '../analysis/analyze';
 import type { Reference } from '../analysis/correlate';
 
 export interface TrackSlice {
@@ -29,6 +30,8 @@ export interface TrackAudio {
   contentEnd: number;
   intro: TrackSlice;
   outro: TrackSlice;
+  /** BPM / beat analysis (null if it failed) */
+  analysis: TrackAnalysis | null;
 }
 
 export interface SliceLengths {
@@ -49,6 +52,7 @@ export class TrackStore {
     private readonly invoke: Invoke,
     private readonly lengths: () => SliceLengths,
     private readonly log: (entry: Record<string, unknown>) => void,
+    private readonly analyze: (input: AnalyzeInput) => Promise<TrackAnalysis>,
     private readonly maxTracks = 3,
   ) {}
 
@@ -98,8 +102,9 @@ export class TrackStore {
     // serialize decodes to bound peak memory
     const run = this.decodeChain.then(() => this.decode(videoId, result));
     this.decodeChain = run.catch(() => {});
+    let decoded: { track: TrackAudio; mono: Float32Array; rate: number };
     try {
-      return await run;
+      decoded = await run;
     } catch (error) {
       this.log({
         kind: 'track',
@@ -110,12 +115,77 @@ export class TrackStore {
       });
       return null;
     }
+    decoded.track.analysis = await this.analysisFor(
+      decoded.track,
+      decoded.mono,
+      decoded.rate,
+    );
+    return decoded.track;
+  }
+
+  /** Cached analysis if present (same source format), else analyse in the worker and cache. */
+  private async analysisFor(
+    track: TrackAudio,
+    mono: Float32Array,
+    rate: number,
+  ) {
+    const t0 = performance.now();
+    try {
+      const cached = (await this.invoke(
+        IPC.cacheGet,
+        track.videoId,
+      )) as TrackAnalysis | null;
+      if (cached && cached.sourceItag === track.itag) {
+        this.logAnalysis(cached, true, performance.now() - t0);
+        return cached;
+      }
+      const analysis = await this.analyze({
+        videoId: track.videoId,
+        sourceItag: track.itag,
+        mono,
+        rate,
+      });
+      await this.invoke(IPC.cachePut, analysis);
+      this.logAnalysis(analysis, false, performance.now() - t0);
+      return analysis;
+    } catch (error) {
+      this.log({
+        kind: 'analysis',
+        videoId: track.videoId,
+        ok: false,
+        error: String(error),
+      });
+      return null;
+    }
+  }
+
+  private logAnalysis(a: TrackAnalysis, cached: boolean, ms: number) {
+    const grid = (g: TrackAnalysis['intro']) =>
+      g && {
+        bpm: +g.bpm.toFixed(3),
+        conf: +g.confidence.toFixed(2),
+        residualMs: +g.fitResidualMs.toFixed(2),
+        beats: g.beats.length,
+      };
+    this.log({
+      kind: 'analysis',
+      videoId: a.videoId,
+      ok: true,
+      cached,
+      ms: Math.round(ms),
+      globalBpm: +a.globalBpm.toFixed(2),
+      candidates: a.bpmCandidates.slice(0, 3).map((c) => +c.bpm.toFixed(1)),
+      intro: grid(a.intro),
+      outro: grid(a.outro),
+      tempoStable: a.tempoStable,
+      confidence: +a.confidence.toFixed(2),
+    });
   }
 
   private async decode(
     videoId: string,
     fetched: Extract<FetchResult, { ok: true }>,
-  ): Promise<TrackAudio> {
+  ): Promise<{ track: TrackAudio; mono: Float32Array; rate: number }> {
     const t0 = performance.now();
     const bytes = fetched.bytes;
     const arrayBuffer = bytes.buffer.slice(
@@ -164,6 +234,7 @@ export class TrackStore {
       contentEnd: bounds.end,
       intro: slice(0, introSec),
       outro: slice(full.duration - outroSec, full.duration),
+      analysis: null,
     };
     this.log({
       kind: 'track',
@@ -176,6 +247,6 @@ export class TrackStore {
       fetchMs: Math.round(fetched.elapsedMs),
       decodeMs: Math.round(performance.now() - t0),
     });
-    return track;
+    return { track, mono, rate: fs / d };
   }
 }

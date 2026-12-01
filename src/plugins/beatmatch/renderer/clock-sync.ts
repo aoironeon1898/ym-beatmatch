@@ -6,6 +6,7 @@
 import {
   isGoodLock,
   lockToReference,
+  wideLock,
   type Reference,
 } from '../analysis/correlate';
 import { rms } from '../analysis/preprocess';
@@ -26,6 +27,12 @@ const COARSE_SAMPLES = 15;
 const LIVE_SEC = 0.75;
 /** coarse is ~2 ms off with ~1.4 ms jitter (ADR-0001), so search narrow first */
 const SEARCH_STEPS = [0.03, 0.15];
+/**
+ * Fallback search half-width [s]. The player API's track time can be stuck or offset
+ * for a while after a track change (Phase 3 runs: −0.44 s, not advancing), which puts
+ * the prediction outside the narrow windows.
+ */
+const WIDE_SEARCH_SEC = 3;
 
 const median = (xs: number[]) => {
   const s = [...xs].sort((a, b) => a - b);
@@ -73,6 +80,9 @@ export class ClockSync {
     this.tap.clear();
   }
 
+  /** The last successful lock needed the wide search (debug). */
+  lastWide = false;
+
   /** Why the last lock() returned null (debug). */
   lastFailure: Record<string, unknown> | null = null;
 
@@ -95,10 +105,17 @@ export class ClockSync {
     }
     const predicted = live.startTime - c0;
     let last: unknown = null;
-    for (const search of SEARCH_STEPS) {
-      const r = lockToReference(ref, live.data, predicted, search);
-      last = r && { peak: +r.peak.toFixed(3), atEdge: r.atEdge, search };
+    const attempts = [
+      ...SEARCH_STEPS.map(
+        (search) => () => lockToReference(ref, live.data, predicted, search),
+      ),
+      () => wideLock(ref, live.data, predicted, WIDE_SEARCH_SEC),
+    ];
+    for (const [i, attempt] of attempts.entries()) {
+      const r = attempt();
+      last = r && { peak: +r.peak.toFixed(3), atEdge: r.atEdge, attempt: i };
       if (isGoodLock(r)) {
+        this.lastWide = i === attempts.length - 1;
         const i0 = Math.round((r.mediaTime - ref.start) * ref.rate);
         const refRms = rms(ref.data, i0, i0 + live.data.length);
         return {

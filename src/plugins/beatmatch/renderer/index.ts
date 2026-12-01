@@ -1,5 +1,6 @@
 // Renderer entry: acquire the shared audio graph (core patch), check plugin conflicts,
 // build the transition pipeline and guarantee the "mainGain = 1 when idle" invariant.
+import { AnalysisClient } from './analysis-client';
 import { ClockSync } from './clock-sync';
 import { QueueWatcher } from './queue-watcher';
 import { runSelfTest } from './self-test';
@@ -33,6 +34,7 @@ type State = {
   tap: Tap | null;
   clock: ClockSync | null;
   controller: TransitionController | null;
+  analysis: AnalysisClient | null;
   voices: PcmVoice[];
   /** true when beatmatch must not touch audio (conflict or init failure) */
   passive: boolean;
@@ -51,6 +53,7 @@ const state: State = {
   tap: null,
   clock: null,
   controller: null,
+  analysis: null,
   voices: [],
   passive: false,
   passiveReason: null,
@@ -82,6 +85,7 @@ const startPipeline = async (
   const clock = new ClockSync(ac, video, tap, () => api.getCurrentTime());
   clock.start();
   const getConfig = () => state.config!;
+  const analysis = new AnalysisClient(log);
   const tracks = new TrackStore(
     ac,
     ctx.ipc.invoke,
@@ -91,6 +95,7 @@ const startPipeline = async (
       return { introSec: fade + c.handoffBudgetSec + 8, outroSec: fade + 12 };
     },
     log,
+    (input) => analysis.analyze(input),
   );
   const tail = new PcmVoice(ac, graph.mixBus);
   const intro = new PcmVoice(ac, graph.mixBus);
@@ -107,9 +112,21 @@ const startPipeline = async (
     log,
     fast,
   });
-  Object.assign(state, { tap, clock, controller, voices: [tail, intro] });
+  Object.assign(state, {
+    tap,
+    clock,
+    controller,
+    analysis,
+    voices: [tail, intro],
+  });
   controller.start();
-  log({ kind: 'pipeline-init', ok: true, decimation: tap.decimation, fast });
+  log({
+    kind: 'pipeline-init',
+    ok: true,
+    decimation: tap.decimation,
+    fast,
+    analysisWorker: analysis.usesWorker,
+  });
 };
 
 const findConflicts = async () => {
@@ -199,6 +216,8 @@ export const renderer = {
     state.clock?.stop();
     state.tap?.stop();
     for (const v of state.voices) v.dispose();
+    state.analysis?.dispose();
+    state.analysis = null;
     state.controller = null;
     state.clock = null;
     state.tap = null;

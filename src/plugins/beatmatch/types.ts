@@ -19,7 +19,7 @@ export interface BeatmatchConfig {
   /** Tempo ramp length before the overlap (beats) */
   rampBeats: number;
   tailReleaseBeats: number;
-  /** How long the B intro PCM may keep playing after the overlap [s] */
+  /** How long the B intro PCM may keep playing after the overlap [s] (24: seek residuals up to ~0.1 s need ~17 s of 0.6 % glide) */
   handoffBudgetSec: number;
   /** Crossfade length when beatmatching is not possible in bgm mode [s] */
   crossfadeSec: number;
@@ -49,7 +49,7 @@ export interface BeatGrid {
   confidence: number;
 }
 
-export const ANALYSIS_VERSION = 1;
+export const ANALYSIS_VERSION = 2; // 2: window tempo limited to ±10 % of global (Phase 3)
 
 /** Analysis result per videoId (cache unit). */
 export interface TrackAnalysis {

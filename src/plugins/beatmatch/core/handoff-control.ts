@@ -8,7 +8,8 @@
 //    and they degrade the correlation lock.
 // So: coarse-correct YTM with seeks only for large errors, and remove the residual on
 // OUR side by gliding the intro PCM's playbackRate (sample-accurate, instant), capped so
-// the pitch change stays inaudible (0.3 % ≈ 5 cents).
+// the pitch change stays small (0.6 % ≈ 10 cents; Phase 3 found seek residuals of
+// ~0.1 s on some streams, which 0.3 % could not absorb in time).
 
 export interface HandoffInput {
   /** pos_PCM − pos_YTM [s]; positive = PCM is ahead */
@@ -32,15 +33,18 @@ export type HandoffCommand =
   | { action: 'switch'; forced: boolean };
 
 export const HANDOFF = {
-  /** |δ| above which YTM's B is seeked [s] */
-  seekAbove: 0.03,
-  maxSeeks: 3,
+  /**
+   * |δ| above which YTM's B is seeked [s]. Seeks are only accurate to ~±0.1 s on some
+   * streams (itag 251 in Phase 3 runs), so they are reserved for gross errors.
+   */
+  seekAbove: 0.15,
+  maxSeeks: 2,
   /** |δ| considered aligned [s] */
   tolerance: 0.0015,
   /** must stay aligned this long before switching [s] */
   stableFor: 0.5,
-  /** max |playbackRate − 1| of the PCM glide */
-  maxGlideRate: 0.003,
+  /** max |playbackRate − 1| of the PCM glide (0.6 % ≈ 10 cents) */
+  maxGlideRate: 0.006,
   /** glide at least this long [s] */
   minGlideSec: 1,
   /** leave this much time before the deadline for verification [s] */

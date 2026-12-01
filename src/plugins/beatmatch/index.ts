@@ -17,7 +17,7 @@ export const defaultConfig: BeatmatchConfig = {
   overlapBeats: 16,
   rampBeats: 4,
   tailReleaseBeats: 2,
-  handoffBudgetSec: 14,
+  handoffBudgetSec: 24,
   crossfadeSec: 8,
   normalFadeSec: 2,
   minConfidence: 0.6,
